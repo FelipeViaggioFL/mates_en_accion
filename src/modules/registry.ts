@@ -25,11 +25,11 @@ export const MODULES: ModuleEntry[] = [
     status: "live",
   },
   {
-    slug: "ranking-baño",
+    slug: "ranking-bano",
     title: "Ranking Baño",
     tagline: "Quién cagó más veces en la facu. El dato que nadie pidió.",
     emoji: "🚽",
-    status: "soon",
+    status: "live",
   },
   {
     slug: "caldeo",

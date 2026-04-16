@@ -1,20 +1,18 @@
 import "server-only";
 
 import { getServerSupabase } from "@/lib/supabase/server";
-import type { AttendanceRow, ExcuseVoteRow, HangoutRow } from "@/lib/types";
+import type {
+  HangoutRow,
+  AttendanceWithProfile,
+  ExcuseVoteRow,
+} from "@/lib/types";
 
-// All read queries for the Juntadas module live here so pages stay thin.
-// Each function returns plain data or throws — error UIs live at the call site.
-//
-// We cast query results to our Row types (see `src/lib/types.ts`). This is
-// the single boundary where untyped Supabase rows enter our app; after this,
-// the rest of the module is fully typed.
-
-export async function listHangouts(): Promise<HangoutRow[]> {
+export async function listHangouts(groupId: string): Promise<HangoutRow[]> {
   const supabase = getServerSupabase();
   const { data, error } = await supabase
     .from("hangouts")
     .select("*")
+    .eq("group_id", groupId)
     .order("date", { ascending: false });
 
   if (error) {
@@ -25,12 +23,13 @@ export async function listHangouts(): Promise<HangoutRow[]> {
 
 export interface HangoutDetail {
   hangout: HangoutRow;
-  attendance: AttendanceRow[];
+  attendance: AttendanceWithProfile[];
   votesByAttendance: Record<string, ExcuseVoteRow[]>;
 }
 
 export async function getHangoutDetail(
   hangoutId: string,
+  groupId: string,
 ): Promise<HangoutDetail | null> {
   const supabase = getServerSupabase();
 
@@ -38,20 +37,33 @@ export async function getHangoutDetail(
     .from("hangouts")
     .select("*")
     .eq("id", hangoutId)
+    .eq("group_id", groupId)
     .maybeSingle();
 
   if (hangoutErr) throw new Error(`Error cargando juntada: ${hangoutErr.message}`);
   if (!hangoutData) return null;
   const hangout = hangoutData as HangoutRow;
 
+  // Fetch attendance with profile display names
   const { data: attendanceData, error: attErr } = await supabase
     .from("attendance")
-    .select("*")
+    .select("*, profiles:user_id(display_name)")
     .eq("hangout_id", hangoutId)
     .order("created_at", { ascending: true });
 
   if (attErr) throw new Error(`Error cargando asistencia: ${attErr.message}`);
-  const attendance = (attendanceData ?? []) as AttendanceRow[];
+
+  const attendance: AttendanceWithProfile[] = ((attendanceData ?? []) as unknown[]).map(
+    (row) => {
+      const r = row as AttendanceWithProfile & {
+        profiles: { display_name: string } | null;
+      };
+      return {
+        ...r,
+        display_name: r.profiles?.display_name ?? "anon",
+      };
+    },
+  );
 
   const attendanceIds = attendance.map((a) => a.id);
 

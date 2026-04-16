@@ -1,38 +1,42 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
-import { Input, Textarea } from "@/components/ui/Input";
-import { getCurrentMemberName } from "@/lib/identity";
+import { Textarea } from "@/components/ui/Input";
+import { getCurrentUser } from "@/lib/identity";
+import { getGroupBySlug } from "@/lib/groups";
 import { formatDate } from "@/lib/format";
 import { getHangoutDetail } from "../queries";
 import { upsertAttendanceAction, voteExcuseAction } from "../actions";
-import type { AttendanceRow, ExcuseVoteRow } from "@/lib/types";
+import type { AttendanceWithProfile, ExcuseVoteRow } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
 interface Props {
-  params: { id: string };
+  params: { slug: string; id: string };
 }
 
 export default async function HangoutDetailPage({ params }: Props) {
-  const detail = await getHangoutDetail(params.id);
+  const group = await getGroupBySlug(params.slug);
+  if (!group) redirect("/groups");
+
+  const user = await getCurrentUser();
+  if (!user) redirect("/login");
+
+  const detail = await getHangoutDetail(params.id, group.id);
   if (!detail) notFound();
 
   const { hangout, attendance, votesByAttendance } = detail;
-  const me = getCurrentMemberName();
 
   const went = attendance.filter((a) => a.attended);
   const missed = attendance.filter((a) => !a.attended);
-  const myRow = me
-    ? attendance.find((a) => a.member_name.toLowerCase() === me.toLowerCase())
-    : undefined;
+  const myRow = attendance.find((a) => a.user_id === user.id);
 
   return (
     <div className="space-y-8">
       <header>
         <Link
-          href="/juntadas"
+          href={`/groups/${params.slug}/juntadas`}
           className="text-xs uppercase tracking-widest text-bunker-muted hover:text-bunker-accent"
         >
           ← juntadas
@@ -51,7 +55,7 @@ export default async function HangoutDetailPage({ params }: Props) {
 
       <MyAttendanceForm
         hangoutId={hangout.id}
-        memberName={me}
+        groupSlug={params.slug}
         existing={myRow ?? null}
       />
 
@@ -66,7 +70,7 @@ export default async function HangoutDetailPage({ params }: Props) {
               key={row.id}
               className="flex items-center justify-between rounded-md border border-bunker-border bg-bunker-bg/40 px-3 py-2"
             >
-              <span className="text-sm font-semibold">{row.member_name}</span>
+              <span className="text-sm font-semibold">{row.display_name}</span>
               <span className="text-xs text-bunker-ok">✓ presente</span>
             </li>
           )}
@@ -81,8 +85,9 @@ export default async function HangoutDetailPage({ params }: Props) {
               key={row.id}
               row={row}
               hangoutId={hangout.id}
+              groupSlug={params.slug}
               votes={votesByAttendance[row.id] ?? []}
-              currentMember={me}
+              currentUserId={user.id}
             />
           )}
         />
@@ -95,12 +100,12 @@ export default async function HangoutDetailPage({ params }: Props) {
 
 function MyAttendanceForm({
   hangoutId,
-  memberName,
+  groupSlug,
   existing,
 }: {
   hangoutId: string;
-  memberName: string | null;
-  existing: AttendanceRow | null;
+  groupSlug: string;
+  existing: AttendanceWithProfile | null;
 }) {
   return (
     <Card>
@@ -109,16 +114,7 @@ function MyAttendanceForm({
       </h2>
       <form action={upsertAttendanceAction} className="space-y-3">
         <input type="hidden" name="hangout_id" value={hangoutId} />
-
-        {!memberName && (
-          <Input
-            name="member_name"
-            label="Tu nombre"
-            required
-            maxLength={40}
-            placeholder="cómo te llamás"
-          />
-        )}
+        <input type="hidden" name="group_slug" value={groupSlug} />
 
         <fieldset className="space-y-2">
           <legend className="text-xs font-semibold uppercase tracking-wide text-bunker-muted">
@@ -164,7 +160,7 @@ function MyAttendanceForm({
 
 // ---- attendance columns ---------------------------------------------------
 
-function AttendanceColumn<T extends AttendanceRow>({
+function AttendanceColumn<T extends AttendanceWithProfile>({
   title,
   accent,
   rows,
@@ -200,32 +196,31 @@ function AttendanceColumn<T extends AttendanceRow>({
 function MissedRow({
   row,
   hangoutId,
+  groupSlug,
   votes,
-  currentMember,
+  currentUserId,
 }: {
-  row: AttendanceRow;
+  row: AttendanceWithProfile;
   hangoutId: string;
+  groupSlug: string;
   votes: ExcuseVoteRow[];
-  currentMember: string | null;
+  currentUserId: string;
 }) {
   const justified = votes.filter((v) => v.is_justified).length;
   const unjustified = votes.length - justified;
-  const isSelf =
-    currentMember && row.member_name.toLowerCase() === currentMember.toLowerCase();
-  const myVote = currentMember
-    ? votes.find((v) => v.voter_name.toLowerCase() === currentMember.toLowerCase())
-    : undefined;
+  const isSelf = row.user_id === currentUserId;
+  const myVote = votes.find((v) => v.user_id === currentUserId);
 
   return (
     <li className="space-y-2 rounded-md border border-bunker-border bg-bunker-bg/40 p-3">
       <div className="flex items-center justify-between">
-        <span className="text-sm font-semibold">{row.member_name}</span>
+        <span className="text-sm font-semibold">{row.display_name}</span>
         <span className="text-xs text-bunker-bad">ausente</span>
       </div>
 
       {row.excuse ? (
         <blockquote className="rounded border-l-2 border-bunker-accent/60 bg-bunker-panel/60 px-3 py-2 text-xs italic text-bunker-text/90">
-          “{row.excuse}”
+          &ldquo;{row.excuse}&rdquo;
         </blockquote>
       ) : (
         <p className="text-xs text-bunker-muted">(sin excusa registrada)</p>
@@ -241,8 +236,8 @@ function MissedRow({
           <VoteButtons
             attendanceId={row.id}
             hangoutId={hangoutId}
+            groupSlug={groupSlug}
             myVote={myVote?.is_justified ?? null}
-            canVote={Boolean(currentMember)}
           />
         )}
       </div>
@@ -253,21 +248,19 @@ function MissedRow({
 function VoteButtons({
   attendanceId,
   hangoutId,
+  groupSlug,
   myVote,
-  canVote,
 }: {
   attendanceId: string;
   hangoutId: string;
+  groupSlug: string;
   myVote: boolean | null;
-  canVote: boolean;
 }) {
-  if (!canVote) {
-    return <span className="text-[10px] text-bunker-muted">poné tu nombre para votar</span>;
-  }
   return (
     <form action={voteExcuseAction} className="flex gap-1">
       <input type="hidden" name="attendance_id" value={attendanceId} />
       <input type="hidden" name="hangout_id" value={hangoutId} />
+      <input type="hidden" name="group_slug" value={groupSlug} />
       <button
         type="submit"
         name="vote"

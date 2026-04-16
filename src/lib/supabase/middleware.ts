@@ -2,10 +2,14 @@ import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { env } from "@/lib/env";
 
-// Edge middleware helper: keeps Supabase session cookies refreshed on every
-// request. Call from `src/middleware.ts`. Without this, the auth flow we'll
-// add later would see stale cookies on Server Components.
-export function updateSession(request: NextRequest): NextResponse {
+// Public paths that don't require authentication.
+const PUBLIC_PATHS = ["/login", "/signup", "/auth/callback"];
+
+function isPublicPath(pathname: string): boolean {
+  return PUBLIC_PATHS.some((p) => pathname.startsWith(p));
+}
+
+export async function updateSession(request: NextRequest): Promise<NextResponse> {
   let response = NextResponse.next({ request: { headers: request.headers } });
 
   const supabase = createServerClient(
@@ -29,9 +33,26 @@ export function updateSession(request: NextRequest): NextResponse {
     },
   );
 
-  // Touch the auth state so that expired tokens get refreshed and the new
-  // cookies ride back on the response. Safe even without an active session.
-  void supabase.auth.getUser();
+  const { data: { user } } = await supabase.auth.getUser();
+  const { pathname } = request.nextUrl;
+
+  // Not logged in and trying to access a protected route → redirect to login
+  if (!user && !isPublicPath(pathname)) {
+    const loginUrl = request.nextUrl.clone();
+    loginUrl.pathname = "/login";
+    // Preserve the original destination so we can redirect back after login
+    if (pathname !== "/") {
+      loginUrl.searchParams.set("next", pathname);
+    }
+    return NextResponse.redirect(loginUrl);
+  }
+
+  // Already logged in and trying to access auth pages → redirect to groups
+  if (user && isPublicPath(pathname)) {
+    const groupsUrl = request.nextUrl.clone();
+    groupsUrl.pathname = "/groups";
+    return NextResponse.redirect(groupsUrl);
+  }
 
   return response;
 }

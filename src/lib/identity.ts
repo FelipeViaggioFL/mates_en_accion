@@ -1,29 +1,47 @@
 import "server-only";
 
-import { cookies } from "next/headers";
+import { getServerSupabase } from "@/lib/supabase/server";
+import type { User } from "@supabase/supabase-js";
 
-// We store the active member name in a cookie. No auth yet — friends type
-// their name once and the cookie carries it across requests. When real auth
-// lands, swap the implementation here and the callers stay the same.
-
-const COOKIE_NAME = "bunker.member";
-const ONE_YEAR_SECONDS = 60 * 60 * 24 * 365;
-
-export function getCurrentMemberName(): string | null {
-  const value = cookies().get(COOKIE_NAME)?.value;
-  const trimmed = value?.trim();
-  return trimmed && trimmed.length > 0 ? trimmed : null;
+export interface CurrentUser {
+  id: string;
+  displayName: string;
 }
 
-export function setCurrentMemberName(name: string): void {
-  cookies().set(COOKIE_NAME, name.trim(), {
-    path: "/",
-    httpOnly: false,
-    sameSite: "lax",
-    maxAge: ONE_YEAR_SECONDS,
-  });
+type ServerSupabase = ReturnType<typeof getServerSupabase>;
+
+// Returns the authenticated user with their profile display name.
+// Returns null if not logged in.
+export async function getCurrentUser(): Promise<CurrentUser | null> {
+  const supabase = getServerSupabase();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return null;
+
+  const { data: profile } = await supabase
+    .from("profiles")
+    .select("display_name")
+    .eq("id", user.id)
+    .single();
+
+  return {
+    id: user.id,
+    displayName: (profile?.display_name as string) ?? user.email?.split("@")[0] ?? "anon",
+  };
 }
 
-export function clearCurrentMemberName(): void {
-  cookies().delete(COOKIE_NAME);
+// Lightweight version — just the user ID. Throws if not authenticated.
+export async function requireUserId(): Promise<string> {
+  const supabase = getServerSupabase();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) throw new Error("No autenticado");
+  return user.id;
+}
+
+// Returns both the authenticated Supabase client AND the user.
+// Use this in server actions so the SAME client instance handles auth and DB ops.
+export async function getAuthenticatedClient(): Promise<{ supabase: ServerSupabase; user: User }> {
+  const supabase = getServerSupabase();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) throw new Error("No autenticado");
+  return { supabase, user };
 }
